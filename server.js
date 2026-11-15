@@ -583,6 +583,13 @@ const SQL_UPDATE_USER_FIRST_SEEN = SQL("insert or replace into user_first_seen (
 const SQL_UPDATE_USER_LAST_SEEN = SQL("insert or replace into user_last_seen (user_id,atime,ip) values (?,datetime(),?)")
 const SQL_UPDATE_USER_IS_BANNED = SQL("update users set is_banned=? where user_id=?")
 
+const SQL_SELECT_USER_IS_PENDING = SQL("select exists ( select 1 from user_pending_approval where user_id=? )").pluck()
+const SQL_INSERT_USER_PENDING = SQL("insert or ignore into user_pending_approval (user_id) values (?)")
+const SQL_DELETE_USER_PENDING = SQL("delete from user_pending_approval where user_id=?")
+const SQL_SELECT_ADMIN_LOGIN = SQL("SELECT * FROM user_login_view WHERE user_id=1")
+
+const PENDING_APPROVAL_MESSAGE = "Your account is awaiting approval by an administrator. You will receive a mail when it has been approved."
+
 const SQL_SELECT_USER_MAY_DEBUG = SQL("select exists ( select 1 from user_may_debug where user_id=? and title_id=? )").pluck()
 
 const SQL_SELECT_WEBHOOK = SQL("SELECT * FROM webhooks WHERE user_id=?")
@@ -700,6 +707,8 @@ app.post("/login", must_pass_altcha, function (req, res) {
 		user = SQL_SELECT_LOGIN_BY_MAIL.get(name_or_mail)
 	if (!user || is_forbidden_mail(user.mail) || hash_password(password, user.salt) != user.password)
 		return setTimeout(() => res.render("login.pug", { flash: "Invalid login." }), 1000)
+	if (SQL_SELECT_USER_IS_PENDING.get(user.user_id))
+		return res.render("login.pug", { flash: PENDING_APPROVAL_MESSAGE })
 	login_insert(res, user.user_id)
 	res.redirect("/account")
 })
@@ -733,11 +742,15 @@ app.post("/signup", must_pass_altcha, function (req, res) {
 		return err("Password is too long!")
 	let salt = crypto.randomBytes(32).toString("hex")
 	let hash = hash_password(password, salt)
-	let user = SQL_INSERT_USER.get(name, mail)
-	SQL_UPDATE_USER_FIRST_SEEN.run(user.user_id, ip)
-	SQL_UPDATE_USER_PASSWORD.run(user.user_id, hash, salt)
-	login_insert(res, user.user_id)
-	res.redirect("/account")
+	let user = db.transaction(() => {
+		let user = SQL_INSERT_USER.get(name, mail)
+		SQL_UPDATE_USER_FIRST_SEEN.run(user.user_id, ip)
+		SQL_UPDATE_USER_PASSWORD.run(user.user_id, hash, salt)
+		SQL_INSERT_USER_PENDING.run(user.user_id)
+		return user
+	})()
+	mail_approval_request(user)
+	res.render("account_pending.pug", { title: "Signup", message: PENDING_APPROVAL_MESSAGE })
 })
 
 /* ACCOUNT */
@@ -809,6 +822,8 @@ app.post("/account/password/reset", function (req, res) {
 	let hash = hash_password(password, salt)
 	SQL_UPDATE_USER_PASSWORD.run(user.user_id, hash, salt)
 	SQL_UPDATE_USER_VERIFIED.run(1, user.user_id)
+	if (SQL_SELECT_USER_IS_PENDING.get(user.user_id))
+		return res.render("account_pending.pug", { title: "Password reset", message: "Your password has been changed. " + PENDING_APPROVAL_MESSAGE })
 	var ip = req.headers["x-forwarded-for"] || req.ip || req.connection.remoteAddress || "0.0.0.0"
 	login_insert(res, user.user_id, ip)
 	return res.redirect("/account")
@@ -883,6 +898,15 @@ app.get("/admin/ban-user/:who", must_be_administrator, function (req, res) {
 	return res.redirect("/user/" + req.params.who)
 })
 
+app.get("/admin/approve-user/:who", must_be_administrator, function (req, res) {
+	let user = SQL_SELECT_LOGIN_BY_NAME.get(req.params.who)
+	if (!user)
+		return res.status(404).send("User not found.")
+	if (SQL_DELETE_USER_PENDING.run(user.user_id).changes > 0)
+		mail_account_approved(user)
+	return res.redirect("/admin/users")
+})
+
 app.get("/admin/unban-user/:who", must_be_administrator, function (req, res) {
 	let who = SQL_SELECT_USER_ID.get(req.params.who)
 	SQL_UPDATE_USER_IS_BANNED.run(0, who)
@@ -922,13 +946,15 @@ app.get("/admin/timeouts", must_be_moderator, function (req, res) {
 const SQL_SELECT_ADMIN_USERS = SQL(`
 	select
 		user_id, name, mail, is_verified, is_moderator, is_banned,
+		user_pending_approval.user_id is not null as is_pending,
 		user_first_seen.ctime as ctime,
 		user_last_seen.atime as atime
 	from users
+	left join user_pending_approval using(user_id)
 	left join user_first_seen using(user_id)
 	left join user_last_seen using(user_id)
 	where user_id > 0
-	order by user_id desc
+	order by is_pending desc, user_id desc
 `)
 
 app.get("/admin/users", must_be_administrator, function (req, res) {
@@ -2798,6 +2824,34 @@ function mail_password_reset_token(user, token) {
 		let body =
 			"Your password reset token is: " + token + "\n\n" +
 			SITE_URL + "/account/password/reset?mail=" + user.mail + "&token=" + token + "\n"
+		console.log("SENT MAIL:", mail_addr(user), subject)
+		mailer.sendMail({ from: MAIL_FROM, to: mail_addr(user), subject: subject, text: body }, mail_callback)
+	}
+}
+
+function mail_approval_request(user) {
+	let admin = SQL_SELECT_ADMIN_LOGIN.get()
+	if (mailer && admin && admin.mail) {
+		let subject = "New signup awaiting approval: " + user.name
+		let body =
+			"A new user has signed up and is waiting for approval.\n\n" +
+			"Name: " + user.name + "\n" +
+			"Mail: " + user.mail + "\n\n" +
+			"Approve:\n" +
+			SITE_URL + "/admin/approve-user/" + encodeURIComponent(user.name) + "\n\n" +
+			"All users:\n" +
+			SITE_URL + "/admin/users\n"
+		console.log("SENT MAIL:", mail_addr(admin), subject)
+		mailer.sendMail({ from: MAIL_FROM, to: mail_addr(admin), subject: subject, text: body }, mail_callback)
+	}
+}
+
+function mail_account_approved(user) {
+	if (mailer) {
+		let subject = "Your account has been approved"
+		let body =
+			"Your account \"" + user.name + "\" has been approved. You can now log in:\n\n" +
+			SITE_URL + "/login\n"
 		console.log("SENT MAIL:", mail_addr(user), subject)
 		mailer.sendMail({ from: MAIL_FROM, to: mail_addr(user), subject: subject, text: body }, mail_callback)
 	}

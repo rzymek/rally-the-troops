@@ -10,7 +10,7 @@ html
 
 			h1 ADMIN: Users
 
-			p= users.length + " registered users."
+			p= users.length + " registered users, " + users.filter(u => u.is_pending).length + " awaiting approval."
 
 			table.wide.striped
 				thead
@@ -34,5 +34,8 @@ html
 									|  moderator
 								if item.is_banned
 									|  banned
+								if item.is_pending
+									|  pending 
+									a(href="/admin/approve-user/"+encodeURIComponent(item.name)) approve
 							td= item.ctime || "-"
 							td= item.atime || "-"

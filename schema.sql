@@ -54,6 +54,10 @@ insert or ignore into
 	values (0, 'Deleted', 'deleted@nowhere')
 ;
 
+create table if not exists user_pending_approval (
+	user_id integer primary key
+);
+
 create table if not exists user_password (
 	user_id integer primary key,
 	password text,
