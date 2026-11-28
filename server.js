@@ -13,6 +13,7 @@ require("dotenv").config()
 const DEBUG = process.env.DEBUG | 0
 const TIMEOUT = process.env.TIMEOUT | 0
 const ALTCHA = process.env.ALTCHA | 0
+const SIGNUP_APPROVAL = (process.env.SIGNUP_APPROVAL ?? 1) | 0
 
 const HTTP_HOST = process.env.HTTP_HOST || "localhost"
 const HTTP_PORT = process.env.HTTP_PORT || 8080
@@ -741,7 +742,8 @@ app.post("/signup", must_pass_altcha, function (req, res) {
 	let user = SQL_INSERT_USER.get(name, mail)
 	SQL_UPDATE_USER_FIRST_SEEN.run(user.user_id, ip)
 	SQL_UPDATE_USER_PASSWORD.run(user.user_id, hash, salt)
-	SQL_INSERT_USER_PENDING.run(user.user_id)
+	if (SIGNUP_APPROVAL && user.user_id !== 1) // first user is admin
+		SQL_INSERT_USER_PENDING.run(user.user_id)
 	login_insert(res, user.user_id)
 	res.redirect("/account")
 })

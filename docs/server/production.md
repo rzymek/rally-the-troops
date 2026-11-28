@@ -48,6 +48,9 @@ The server reads its settings from the .env file.
 	# Enable forum
 	FORUM=1
 
+	# Disable admin approval of new sign-ups (enabled by default)
+	SIGNUP_APPROVAL=0
+
 ## Expose the server to the internet
 
 For simplicity, the server only talks plain HTTP on localhost.
