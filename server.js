@@ -742,8 +742,10 @@ app.post("/signup", must_pass_altcha, function (req, res) {
 	let user = SQL_INSERT_USER.get(name, mail)
 	SQL_UPDATE_USER_FIRST_SEEN.run(user.user_id, ip)
 	SQL_UPDATE_USER_PASSWORD.run(user.user_id, hash, salt)
-	if (SIGNUP_APPROVAL && user.user_id !== 1) // first user is admin
+	if (SIGNUP_APPROVAL && user.user_id !== 1) { // first user is admin
 		SQL_INSERT_USER_PENDING.run(user.user_id)
+		mail_admin_pending_user(user)
+	}
 	login_insert(res, user.user_id)
 	res.redirect("/account")
 })
@@ -2833,6 +2835,24 @@ function mail_verification_token(user, token) {
 			SITE_URL + "/account/mail/verify?token=" + token + "\n"
 		console.log("SENT MAIL:", mail_addr(user), subject)
 		mailer.sendMail({ from: MAIL_FROM, to: mail_addr(user), subject: subject, text: body }, mail_callback)
+	}
+}
+
+const SQL_SELECT_ADMIN_MAIL = SQL("select name, mail from users where user_id=1")
+
+function mail_admin_pending_user(user) {
+	if (mailer) {
+		let admin = SQL_SELECT_ADMIN_MAIL.get()
+		if (!admin)
+			return
+		let subject = "New user awaiting approval: " + user.name
+		let body =
+			"A new user has signed up and is waiting for approval.\n\n" +
+			"Name: " + user.name + "\n" +
+			"Mail: " + user.mail + "\n\n" +
+			SITE_URL + "/admin/users\n"
+		console.log("SENT MAIL:", mail_addr(admin), subject)
+		mailer.sendMail({ from: MAIL_FROM, to: mail_addr(admin), subject: subject, text: body }, mail_callback)
 	}
 }
 
