@@ -10,7 +10,7 @@ html
 
 			h1 ADMIN: Users
 
-			p= users.length + " registered users."
+			p= users.length + " registered users, " + users.filter(u => u.is_pending).length + " awaiting approval."
 
 			table.wide.striped
 				thead
@@ -21,6 +21,7 @@ html
 						th Flags
 						th First seen
 						th Last seen
+						th
 				tbody
 					each item in users
 						tr
@@ -34,5 +35,15 @@ html
 									|  moderator
 								if item.is_banned
 									|  banned
+								if item.is_pending
+									|  
+									b pending
 							td= item.ctime || "-"
 							td= item.atime || "-"
+							td
+								if item.is_pending
+									form(action="/admin/approve-user/"+item.user_id method="post" style="display:inline")
+										button(type="submit") Approve
+									|  
+									form(action="/admin/reject-user/"+item.user_id method="post" style="display:inline" onsubmit="return confirm('Delete this user?')")
+										button(type="submit") Reject

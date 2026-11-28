@@ -49,6 +49,11 @@ create table if not exists users (
 	is_banned boolean default 0
 );
 
+-- Users awaiting admin approval after signup.
+create table if not exists user_pending (
+	user_id integer primary key
+);
+
 insert or ignore into
 	users (user_id, name, mail)
 	values (0, 'Deleted', 'deleted@nowhere')
@@ -218,7 +223,8 @@ create view user_dynamic_view as
 		user_id = 1 as is_admin,
 		is_moderator,
 		is_tournament,
-		is_banned
+		is_banned,
+		exists (select 1 from user_pending where user_pending.user_id = users.user_id) as is_pending
 	from
 		users
 	;
@@ -1100,6 +1106,7 @@ drop trigger if exists trigger_delete_on_users;
 create trigger trigger_delete_on_users after delete on users
 begin
 	delete from user_password where user_id = old.user_id;
+	delete from user_pending where user_id = old.user_id;
 	delete from user_first_seen where user_id = old.user_id;
 	delete from user_last_seen where user_id = old.user_id;
 	delete from user_about where user_id = old.user_id;

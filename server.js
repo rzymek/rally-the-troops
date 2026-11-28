@@ -509,7 +509,7 @@ const SQL_SELECT_LOGIN_BY_MAIL = SQL("SELECT * FROM user_login_view WHERE mail=?
 const SQL_SELECT_LOGIN_BY_NAME = SQL("SELECT * FROM user_login_view WHERE name=?")
 
 const SQL_SELECT_USER_BY_NAME = SQL("SELECT * FROM user_view WHERE name=?")
-const SQL_SELECT_USER_FOR_PLAY = SQL("select user_id, name, is_moderator from users where user_id=?")
+const SQL_SELECT_USER_FOR_PLAY = SQL("select user_id, name, is_moderator from users where user_id=? and user_id not in (select user_id from user_pending)")
 const SQL_SELECT_USER_DYNAMIC = SQL("select * from user_dynamic_view where user_id=?")
 const SQL_SELECT_USER_ID = SQL("SELECT user_id FROM users WHERE name=?").pluck()
 const SQL_SELECT_USER_BY_SEARCH = SQL("select name, atime from users left join user_last_seen using(user_id) where name like ? order by name")
@@ -582,6 +582,9 @@ const SQL_UPDATE_USER_PASSWORD = SQL("insert or replace into user_password (user
 const SQL_UPDATE_USER_FIRST_SEEN = SQL("insert or replace into user_first_seen (user_id,ctime,ip) values (?,datetime(),?)")
 const SQL_UPDATE_USER_LAST_SEEN = SQL("insert or replace into user_last_seen (user_id,atime,ip) values (?,datetime(),?)")
 const SQL_UPDATE_USER_IS_BANNED = SQL("update users set is_banned=? where user_id=?")
+const SQL_INSERT_USER_PENDING = SQL("insert or ignore into user_pending (user_id) values (?)")
+const SQL_DELETE_USER_PENDING = SQL("delete from user_pending where user_id=?")
+const SQL_EXISTS_USER_PENDING = SQL("select exists (select 1 from user_pending where user_id=?)").pluck()
 
 const SQL_SELECT_USER_MAY_DEBUG = SQL("select exists ( select 1 from user_may_debug where user_id=? and title_id=? )").pluck()
 
@@ -609,6 +612,8 @@ app.use(function (req, res, next) {
 			SQL_UPDATE_USER_LAST_SEEN.run(user_id, ip)
 			if (req.user.is_banned)
 				return res.status(403).send("You have been banished!")
+			if (req.user.is_pending && !(req.method === "POST" && req.path === "/logout"))
+				return res.status(403).render("pending.pug")
 			if (req.user.is_admin)
 				req.user.is_moderator = 1
 		}
@@ -736,6 +741,7 @@ app.post("/signup", must_pass_altcha, function (req, res) {
 	let user = SQL_INSERT_USER.get(name, mail)
 	SQL_UPDATE_USER_FIRST_SEEN.run(user.user_id, ip)
 	SQL_UPDATE_USER_PASSWORD.run(user.user_id, hash, salt)
+	SQL_INSERT_USER_PENDING.run(user.user_id)
 	login_insert(res, user.user_id)
 	res.redirect("/account")
 })
@@ -922,18 +928,32 @@ app.get("/admin/timeouts", must_be_moderator, function (req, res) {
 const SQL_SELECT_ADMIN_USERS = SQL(`
 	select
 		user_id, name, mail, is_verified, is_moderator, is_banned,
+		user_id in (select user_id from user_pending) as is_pending,
 		user_first_seen.ctime as ctime,
 		user_last_seen.atime as atime
 	from users
 	left join user_first_seen using(user_id)
 	left join user_last_seen using(user_id)
 	where user_id > 0
-	order by user_id desc
+	order by is_pending desc, user_id desc
 `)
 
 app.get("/admin/users", must_be_administrator, function (req, res) {
 	let users = SQL_SELECT_ADMIN_USERS.all()
 	return res.render("admin_users.pug", { users })
+})
+
+app.post("/admin/approve-user/:user_id", must_be_administrator, function (req, res) {
+	SQL_DELETE_USER_PENDING.run(req.params.user_id | 0)
+	return res.redirect("/admin/users")
+})
+
+app.post("/admin/reject-user/:user_id", must_be_administrator, function (req, res) {
+	let user_id = req.params.user_id | 0
+	// Only pending users may be rejected (deleted) from here.
+	if (SQL_EXISTS_USER_PENDING.get(user_id))
+		SQL_DELETE_USER.run(user_id)
+	return res.redirect("/admin/users")
 })
 
 app.get("/tm/timeouts", must_be_moderator, function (req, res) {
