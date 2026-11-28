@@ -678,7 +678,7 @@ app.get("/about", function (req, res) {
 	render_markdown(res, "public/about.md", "# About\nInsert contents of `public/about.md` here.\n")
 })
 
-app.get("/games/library", function (req, res) {
+app.get("/games/library", must_be_logged_in, function (req, res) {
 	res.render("games_library.pug", { library: TITLE_LIST })
 })
 
